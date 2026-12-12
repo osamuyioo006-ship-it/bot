@@ -6,8 +6,9 @@ from telegram.ext import (
     MessageHandler, ContextTypes, filters, ConversationHandler
 )
 from telegram.error import BadRequest
+
 BOT_TOKEN = "8728533717:AAEBua2R-7XtXe5ae85GrLAcVhAm-xds9c4"  #  # from @BotFather
-ADMIN_ID = 8038576832 # your Telegram user ID    # your Telegram user ID
+ADMIN_ID = 8038576832 # your Telegram user ID     # your Telegram user ID
 
 DB_FILE = "db.json"
 (TASK_ID, EMAIL, USERNAME, ID_NUMBER, REASON,
@@ -85,7 +86,7 @@ async def email_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def username_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["username"] = update.message.text.strip()
-    await _advance(update, context, "Please enter your recovery:")
+    await _advance(update, context, "Please enter your Irecovery:")
     return ID_NUMBER
 
 async def id_number_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -137,7 +138,7 @@ async def sub_accept(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Task ID: {d['task_id']}\n"
         f"Email: {d['email']}\n"
         f"password: {d['username']}\n"
-        f"recovery: {d['id_number']}\n\n"
+        f"rceovery: {d['id_number']}\n\n"
         f"Submission ID: {submission_id}",
         reply_markup=admin_keyboard
     )
@@ -435,12 +436,13 @@ async def admin_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines = []
     for uid, entry in db.items():
         for sub in entry.get("pending", []):
+            if sub.get("status") != "pending":
+                continue
             lines.append(
                 f"User {uid} | Task ID: {sub.get('task_id', '-')} | Email: {sub.get('email', '-')} | "
-                f"Username: {sub.get('username', '-')} | ID: {sub.get('id_number', '-')} | "
-                f"Status: {sub.get('status', '-')}"
+                f"Username: {sub.get('username', '-')} | ID: {sub.get('id_number', '-')}"
             )
-    text = "Accounts received:\n\n" + ("\n".join(lines) if lines else "None yet.")
+    text = "Pending accounts:\n\n" + ("\n".join(lines) if lines else "None pending.")
     await query.edit_message_text(text)
 
 async def admin_withdrawals(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -450,13 +452,14 @@ async def admin_withdrawals(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines = []
     for uid, entry in db.items():
         for wd in entry.get("withdrawals", []):
+            if wd.get("status") != "pending":
+                continue
             bank = wd.get("bank") or {}
             lines.append(
                 f"User {uid} | Amount: {wd.get('amount', '-')} | Bank: {bank.get('bank_name', '-')} | "
-                f"Acc: {bank.get('acc_number', '-')} | Name: {bank.get('acc_name', '-')} | "
-                f"Status: {wd.get('status', '-')}"
+                f"Acc: {bank.get('acc_number', '-')} | Name: {bank.get('acc_name', '-')}"
             )
-    text = "Withdrawal requests:\n\n" + ("\n".join(lines) if lines else "None yet.")
+    text = "Pending withdrawals:\n\n" + ("\n".join(lines) if lines else "None pending.")
     await query.edit_message_text(text)
 
 # ---------- app setup ----------
