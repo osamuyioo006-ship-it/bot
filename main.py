@@ -6,9 +6,8 @@ from telegram.ext import (
     MessageHandler, ContextTypes, filters, ConversationHandler
 )
 from telegram.error import BadRequest
-
 BOT_TOKEN = "8728533717:AAEBua2R-7XtXe5ae85GrLAcVhAm-xds9c4"  #  # from @BotFather
-ADMIN_ID = 8038576832 # your Telegram user ID
+ADMIN_ID = 8038576832 # your Telegram user ID    # your Telegram user ID
 
 DB_FILE = "db.json"
 (TASK_ID, EMAIL, USERNAME, ID_NUMBER, REASON,
@@ -86,7 +85,7 @@ async def email_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def username_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["username"] = update.message.text.strip()
-    await _advance(update, context, "Please enter your recovery code:")
+    await _advance(update, context, "Please enter your recovery:")
     return ID_NUMBER
 
 async def id_number_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -102,7 +101,7 @@ async def id_number_received(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"Task ID: {d['task_id']}\n"
         f"Email: {d['email']}\n"
         f"password: {d['username']}\n"
-        f"recovery code: {d['id_number']}",
+        f"recovery: {d['id_number']}",
         reply_markup=keyboard
     )
     return ConversationHandler.END
@@ -121,7 +120,7 @@ async def sub_accept(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "task_id": d["task_id"],
         "email": d["email"],
         "password": d["username"],
-        "recovery code": d["id_number"],
+        "recovery": d["id_number"],
         "status": "pending"
     })
     save_db(db)
@@ -138,7 +137,7 @@ async def sub_accept(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Task ID: {d['task_id']}\n"
         f"Email: {d['email']}\n"
         f"password: {d['username']}\n"
-        f"recovery code: {d['id_number']}\n\n"
+        f"recovery: {d['id_number']}\n\n"
         f"Submission ID: {submission_id}",
         reply_markup=admin_keyboard
     )
@@ -437,8 +436,9 @@ async def admin_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for uid, entry in db.items():
         for sub in entry.get("pending", []):
             lines.append(
-                f"User {uid} | Task ID: {sub['task_id']} | Email: {sub['email']} | "
-                f"Username: {sub['username']} | ID: {sub['id_number']} | Status: {sub['status']}"
+                f"User {uid} | Task ID: {sub.get('task_id', '-')} | Email: {sub.get('email', '-')} | "
+                f"Username: {sub.get('username', '-')} | ID: {sub.get('id_number', '-')} | "
+                f"Status: {sub.get('status', '-')}"
             )
     text = "Accounts received:\n\n" + ("\n".join(lines) if lines else "None yet.")
     await query.edit_message_text(text)
@@ -450,9 +450,11 @@ async def admin_withdrawals(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines = []
     for uid, entry in db.items():
         for wd in entry.get("withdrawals", []):
+            bank = wd.get("bank") or {}
             lines.append(
-                f"User {uid} | Amount: {wd['amount']} | Bank: {wd['bank']['bank_name']} | "
-                f"Acc: {wd['bank']['acc_number']} | Name: {wd['bank']['acc_name']} | Status: {wd['status']}"
+                f"User {uid} | Amount: {wd.get('amount', '-')} | Bank: {bank.get('bank_name', '-')} | "
+                f"Acc: {bank.get('acc_number', '-')} | Name: {bank.get('acc_name', '-')} | "
+                f"Status: {wd.get('status', '-')}"
             )
     text = "Withdrawal requests:\n\n" + ("\n".join(lines) if lines else "None yet.")
     await query.edit_message_text(text)
