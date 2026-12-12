@@ -8,7 +8,7 @@ from telegram.ext import (
 from telegram.error import BadRequest
 
 BOT_TOKEN = "8728533717:AAEBua2R-7XtXe5ae85GrLAcVhAm-xds9c4"  #  # from @BotFather
-ADMIN_ID = 6601685044     # your Telegram user ID
+ADMIN_ID = 8038576832 # your Telegram user ID
 
 DB_FILE = "db.json"
 (TASK_ID, EMAIL, USERNAME, ID_NUMBER, REASON,
