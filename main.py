@@ -10,10 +10,11 @@ import db
 
 BOT_TOKEN = "8728533717:AAEBua2R-7XtXe5ae85GrLAcVhAm-xds9c4"  #  # from @BotFather
 ADMIN_ID = 8038576832  # your Telegram user ID
-    # your Telegram user ID
 
 (TASK_ID, EMAIL, USERNAME, ID_NUMBER, REASON,
- ACC_NUMBER, BANK_NAME, ACC_NAME, WD_AMOUNT, BROADCAST_MSG) = range(10)
+ ACC_NUMBER, BANK_NAME, ACC_NAME, WD_AMOUNT, BROADCAST_MSG, SUGGESTION_MSG) = range(11)
+
+REFERRAL_PERCENT = 0.30
 
 # ---------- user /start ----------
 
@@ -21,18 +22,43 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id == ADMIN_ID:
         await admin_start(update, context)
         return
-    db.ensure_user(update.effective_user.id)
+
+    user_id = update.effective_user.id
+    existing = db.get_all_user_ids()
+    is_new = user_id not in existing
+
+    referred_by = None
+    if is_new and context.args:
+        ref_code = context.args[0]
+        referrer_id = db.get_user_id_by_referral_code(ref_code)
+        if referrer_id and referrer_id != user_id:
+            referred_by = referrer_id
+
+    db.ensure_user(user_id, referred_by=referred_by)
+
     keyboard = [
         [InlineKeyboardButton("Submit", callback_data="submit"),
          InlineKeyboardButton("Balance", callback_data="balance")],
         [InlineKeyboardButton("Pending", callback_data="pending"),
-         InlineKeyboardButton("Withdraw", callback_data="withdraw")]
+         InlineKeyboardButton("Withdraw", callback_data="withdraw")],
+        [InlineKeyboardButton("Suggestion", callback_data="suggestion")]
     ]
     msg = await update.message.reply_text(
         "Welcome! What would you like to do?",
         reply_markup=InlineKeyboardMarkup(keyboard)
     )
     context.user_data["bot_msg_id"] = msg.message_id
+
+async def referral(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    db.ensure_user(user_id)
+    code = db.get_referral_code(user_id)
+    bot_username = (await context.bot.get_me()).username
+    link = f"https://t.me/{bot_username}?start={code}"
+    await update.message.reply_text(
+        f"Your referral link:\n{link}\n\n"
+        f"You earn {int(REFERRAL_PERCENT*100)}% of everything your invitees earn, for as long as they're active."
+    )
 
 # ---------- submit flow ----------
 
@@ -132,6 +158,18 @@ async def admin_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     db.set_submission_status(submission_id, "confirmed")
     payout = int(db.get_setting("economy_rate", "200"))
     db.adjust_balance(sub["user_id"], payout)
+
+    referrer_id = db.get_referred_by(sub["user_id"])
+    if referrer_id:
+        commission = round(payout * REFERRAL_PERCENT, 2)
+        db.adjust_balance(referrer_id, commission)
+        try:
+            await context.bot.send_message(
+                referrer_id,
+                f"You earned {commission} referral commission from an invitee's payout."
+            )
+        except Exception:
+            pass
 
     await query.edit_message_text(f"Confirmed submission {submission_id}. User credited {payout}.")
     await context.bot.send_message(sub["user_id"], f"Your submission ({submission_id}) was confirmed! +{payout} credited.")
@@ -371,6 +409,22 @@ async def admin_withdrawals(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = "Pending withdrawals:\n\n" + ("\n".join(lines) if lines else "None pending.")
     await query.edit_message_text(text)
 
+async def suggestion_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    await query.edit_message_text("What update or feature would you like to suggest?")
+    return SUGGESTION_MSG
+
+async def suggestion_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    text = update.message.text
+    await context.bot.send_message(
+        ADMIN_ID,
+        f"Suggestion from {user.id} (@{user.username}):\n\n{text}"
+    )
+    await update.message.reply_text("Thanks! Your suggestion has been sent to the admin.")
+    return ConversationHandler.END
+
 async def broadcast_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return ConversationHandler.END
@@ -399,12 +453,66 @@ async def broadcast_send(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"Broadcast sent to {sent} users ({failed} failed).")
     return ConversationHandler.END
 
+async def userbalance(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    users = db.get_all_users_with_balance()
+    if not users:
+        await update.message.reply_text("No users yet.")
+        return
+    lines = [f"User {u['user_id']}: {u['balance']}" for u in users]
+    await update.message.reply_text("All user balances:\n\n" + "\n".join(lines))
+
+async def add_balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    if len(context.args) != 2:
+        await update.message.reply_text("Usage: /add <user_id> <amount>")
+        return
+    try:
+        target_id = int(context.args[0])
+        amount = float(context.args[1])
+    except ValueError:
+        await update.message.reply_text("user_id and amount must be numbers.")
+        return
+    db.ensure_user(target_id)
+    db.adjust_balance(target_id, amount)
+    await update.message.reply_text(f"Added {amount} to user {target_id}.")
+    try:
+        await context.bot.send_message(target_id, f"Your balance was credited {amount} by the admin.")
+    except Exception:
+        pass
+
+async def subtract_balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    if len(context.args) != 2:
+        await update.message.reply_text("Usage: /subtract <user_id> <amount>")
+        return
+    try:
+        target_id = int(context.args[0])
+        amount = float(context.args[1])
+    except ValueError:
+        await update.message.reply_text("user_id and amount must be numbers.")
+        return
+    db.ensure_user(target_id)
+    db.adjust_balance(target_id, -amount)
+    await update.message.reply_text(f"Subtracted {amount} from user {target_id}.")
+    try:
+        await context.bot.send_message(target_id, f"Your balance was debited {amount} by the admin.")
+    except Exception:
+        pass
+
 # ---------- app setup ----------
 
 db.init_db()
 
 app = Application.builder().token(BOT_TOKEN).build()
 app.add_handler(CommandHandler("start", start))
+app.add_handler(CommandHandler("referral", referral))
+app.add_handler(CommandHandler("userbalance", userbalance))
+app.add_handler(CommandHandler("add", add_balance))
+app.add_handler(CommandHandler("subtract", subtract_balance))
 
 submit_conv = ConversationHandler(
     entry_points=[CallbackQueryHandler(submit_start, pattern="^submit$")],
@@ -467,6 +575,15 @@ broadcast_conv = ConversationHandler(
     fallbacks=[],
 )
 app.add_handler(broadcast_conv)
+
+suggestion_conv = ConversationHandler(
+    entry_points=[CallbackQueryHandler(suggestion_start, pattern="^suggestion$")],
+    states={
+        SUGGESTION_MSG: [MessageHandler(filters.TEXT & ~filters.COMMAND, suggestion_received)],
+    },
+    fallbacks=[],
+)
+app.add_handler(suggestion_conv)
 
 print("Bot running...")
 app.run_polling()
