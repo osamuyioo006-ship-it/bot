@@ -1,0 +1,430 @@
+import uuid
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import (
+    Application, CommandHandler, CallbackQueryHandler,
+    MessageHandler, ContextTypes, filters, ConversationHandler
+)
+from telegram.error import BadRequest
+
+import db
+
+BOT_TOKEN = ""   # from @BotFather
+ADMIN_ID = 0     # your Telegram user ID
+
+(TASK_ID, EMAIL, USERNAME, ID_NUMBER, REASON,
+ ACC_NUMBER, BANK_NAME, ACC_NAME, WD_AMOUNT) = range(9)
+
+# ---------- user /start ----------
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id == ADMIN_ID:
+        await admin_start(update, context)
+        return
+    db.ensure_user(update.effective_user.id)
+    keyboard = [
+        [InlineKeyboardButton("Submit", callback_data="submit"),
+         InlineKeyboardButton("Balance", callback_data="balance")],
+        [InlineKeyboardButton("Pending", callback_data="pending"),
+         InlineKeyboardButton("Withdraw", callback_data="withdraw")]
+    ]
+    msg = await update.message.reply_text(
+        "Welcome! What would you like to do?",
+        reply_markup=InlineKeyboardMarkup(keyboard)
+    )
+    context.user_data["bot_msg_id"] = msg.message_id
+
+# ---------- submit flow ----------
+
+async def submit_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    await query.edit_message_text("Please enter your task ID:")
+    context.user_data["bot_msg_id"] = query.message.message_id
+    return TASK_ID
+
+async def _advance(update: Update, context: ContextTypes.DEFAULT_TYPE, next_text: str, reply_markup=None):
+    chat_id = update.message.chat_id
+    try:
+        await context.bot.delete_message(chat_id, update.message.message_id)
+    except BadRequest:
+        pass
+    await context.bot.edit_message_text(
+        chat_id=chat_id,
+        message_id=context.user_data["bot_msg_id"],
+        text=next_text,
+        reply_markup=reply_markup
+    )
+
+async def task_id_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["task_id"] = update.message.text.strip()
+    await _advance(update, context, "Please enter your email:")
+    return EMAIL
+
+async def email_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["email"] = update.message.text.strip()
+    await _advance(update, context, "Please enter your username:")
+    return USERNAME
+
+async def username_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["username"] = update.message.text.strip()
+    await _advance(update, context, "Please enter your ID number:")
+    return ID_NUMBER
+
+async def id_number_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["id_number"] = update.message.text.strip()
+    d = context.user_data
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Accept", callback_data="sub_accept"),
+        InlineKeyboardButton("Decline", callback_data="sub_decline")
+    ]])
+    await _advance(
+        update, context,
+        f"Please confirm your details:\n\n"
+        f"Task ID: {d['task_id']}\n"
+        f"Email: {d['email']}\n"
+        f"Username: {d['username']}\n"
+        f"ID number: {d['id_number']}",
+        reply_markup=keyboard
+    )
+    return ConversationHandler.END
+
+async def sub_accept(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    d = context.user_data
+    user = query.from_user
+
+    submission_id = f"{user.id}-{uuid.uuid4().hex[:8]}"
+    db.add_submission(submission_id, user.id, d["task_id"], d["email"], d["username"], d["id_number"])
+
+    await query.edit_message_text("Submitted! Status: pending admin review.")
+
+    admin_keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Confirm", callback_data=f"admin_confirm_{submission_id}"),
+        InlineKeyboardButton("Decline", callback_data=f"admin_decline_{submission_id}")
+    ]])
+    await context.bot.send_message(
+        ADMIN_ID,
+        f"New submission from {user.id} (@{user.username}):\n\n"
+        f"Task ID: {d['task_id']}\n"
+        f"Email: {d['email']}\n"
+        f"Username: {d['username']}\n"
+        f"ID number: {d['id_number']}\n\n"
+        f"Submission ID: {submission_id}",
+        reply_markup=admin_keyboard
+    )
+
+async def sub_decline(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    await query.edit_message_text("Submission cancelled.")
+
+async def admin_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    submission_id = query.data.replace("admin_confirm_", "")
+    sub = db.get_submission(submission_id)
+    if not sub:
+        await query.edit_message_text("Submission not found.")
+        return
+
+    db.set_submission_status(submission_id, "confirmed")
+    payout = int(db.get_setting("economy_rate", "200"))
+    db.adjust_balance(sub["user_id"], payout)
+
+    await query.edit_message_text(f"Confirmed submission {submission_id}. User credited {payout}.")
+    await context.bot.send_message(sub["user_id"], f"Your submission ({submission_id}) was confirmed! +{payout} credited.")
+
+async def admin_decline(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    submission_id = query.data.replace("admin_decline_", "")
+    context.user_data["decline_submission_id"] = submission_id
+    await query.edit_message_text(f"Declining {submission_id}. Reply with the reason:")
+    return REASON
+
+async def decline_reason_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    submission_id = context.user_data["decline_submission_id"]
+    reason = update.message.text.strip()
+    sub = db.get_submission(submission_id)
+    if sub:
+        db.set_submission_status(submission_id, f"declined: {reason}")
+        await context.bot.send_message(sub["user_id"], f"Failed: {reason}")
+    await update.message.reply_text(f"Declined {submission_id}.")
+    return ConversationHandler.END
+
+async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    row = db.get_user_row(query.from_user.id)
+    await query.edit_message_text(f"Your balance: {row['balance']}")
+
+async def pending(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    items = db.get_pending_submissions(user_id=query.from_user.id)
+    if not items:
+        await query.edit_message_text("No pending submissions.")
+        return
+    text = "Your pending submissions:\n\n" + "\n".join(
+        f"- {s['id']} (Task ID: {s['task_id']})" for s in items
+    )
+    await query.edit_message_text(text)
+
+# ---------- withdraw flow ----------
+
+async def withdraw_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    row = db.get_user_row(query.from_user.id)
+
+    if row["acc_number"] is None:
+        await query.edit_message_text("First, let's set up your bank details.\n\nPlease enter your account number:")
+        context.user_data["bot_msg_id"] = query.message.message_id
+        return ACC_NUMBER
+    else:
+        await query.edit_message_text(
+            f"Bank: {row['bank_name']}\n"
+            f"Account number: {row['acc_number']}\n"
+            f"Account name: {row['acc_name']}\n\n"
+            f"Enter amount to withdraw:"
+        )
+        context.user_data["bot_msg_id"] = query.message.message_id
+        return WD_AMOUNT
+
+async def acc_number_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["acc_number"] = update.message.text.strip()
+    await _advance(update, context, "Please enter your bank name:")
+    return BANK_NAME
+
+async def bank_name_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["bank_name"] = update.message.text.strip()
+    await _advance(update, context, "Please enter the account name:")
+    return ACC_NAME
+
+async def acc_name_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["acc_name"] = update.message.text.strip()
+    d = context.user_data
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Save", callback_data="bank_save"),
+        InlineKeyboardButton("Cancel", callback_data="bank_cancel")
+    ]])
+    await _advance(
+        update, context,
+        f"Are you sure this is correct? Bank details can't be changed later.\n\n"
+        f"Account number: {d['acc_number']}\n"
+        f"Bank name: {d['bank_name']}\n"
+        f"Account name: {d['acc_name']}",
+        reply_markup=keyboard
+    )
+    return ConversationHandler.END
+
+async def bank_save(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    d = context.user_data
+    db.set_bank(query.from_user.id, d["acc_number"], d["bank_name"], d["acc_name"])
+    await query.edit_message_text("Bank details saved. Tap Withdraw again to enter an amount.")
+
+async def bank_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    await query.edit_message_text("Cancelled.")
+
+async def wd_amount_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    amount_text = update.message.text.strip()
+    row = db.get_user_row(update.effective_user.id)
+
+    try:
+        amount = float(amount_text)
+    except ValueError:
+        await _advance(update, context, "Please enter a valid number for the amount:")
+        return WD_AMOUNT
+
+    if amount <= 0:
+        await _advance(update, context, "Amount must be greater than 0. Enter amount to withdraw:")
+        return WD_AMOUNT
+
+    if amount > float(row["balance"]):
+        await _advance(
+            update, context,
+            f"Amount exceeds your balance ({row['balance']}). Enter amount to withdraw:"
+        )
+        return WD_AMOUNT
+
+    context.user_data["wd_amount"] = amount_text
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Confirm", callback_data="wd_confirm"),
+        InlineKeyboardButton("Decline", callback_data="wd_decline")
+    ]])
+    await _advance(
+        update, context,
+        f"Please confirm your withdrawal of {amount_text} to:\n\n"
+        f"Bank: {row['bank_name']}\n"
+        f"Account number: {row['acc_number']}\n"
+        f"Account name: {row['acc_name']}",
+        reply_markup=keyboard
+    )
+    return ConversationHandler.END
+
+async def wd_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user = query.from_user
+    amount_text = context.user_data.get("wd_amount", "0")
+    amount = float(amount_text)
+
+    row = db.get_user_row(user.id)
+    if amount > float(row["balance"]):
+        await query.edit_message_text("Amount exceeds your current balance. Withdrawal cancelled.")
+        return
+
+    db.adjust_balance(user.id, -amount)
+    request_id = f"{user.id}-{uuid.uuid4().hex[:8]}"
+    db.add_withdrawal(request_id, user.id, amount, row["bank_name"], row["acc_number"], row["acc_name"])
+
+    await query.edit_message_text(
+        f"Withdrawal request sent. {amount_text} has been debited from your balance.\n"
+        f"Status: pending."
+    )
+
+    admin_keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Confirm", callback_data=f"wd_admin_confirm_{request_id}"),
+        InlineKeyboardButton("Decline", callback_data=f"wd_admin_decline_{request_id}")
+    ]])
+    await context.bot.send_message(
+        ADMIN_ID,
+        f"New withdrawal request from {user.id} (@{user.username}):\n\n"
+        f"Amount: {amount_text}\n"
+        f"Bank: {row['bank_name']}\n"
+        f"Account number: {row['acc_number']}\n"
+        f"Account name: {row['acc_name']}\n\n"
+        f"Request ID: {request_id}",
+        reply_markup=admin_keyboard
+    )
+
+async def wd_decline(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    await query.edit_message_text("Withdrawal cancelled.")
+
+async def wd_admin_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    request_id = query.data.replace("wd_admin_confirm_", "")
+    wd = db.get_withdrawal(request_id)
+    if not wd:
+        await query.edit_message_text("Request not found.")
+        return
+    db.set_withdrawal_status(request_id, "confirmed")
+    await query.edit_message_text(f"Confirmed withdrawal {request_id}.")
+    await context.bot.send_message(wd["user_id"], f"Your withdrawal of {wd['amount']} is successful.")
+
+async def wd_admin_decline(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    request_id = query.data.replace("wd_admin_decline_", "")
+    wd = db.get_withdrawal(request_id)
+    if not wd:
+        await query.edit_message_text("Request not found.")
+        return
+    db.set_withdrawal_status(request_id, "declined")
+    db.adjust_balance(wd["user_id"], float(wd["amount"]))  # refund
+    await query.edit_message_text(f"Declined withdrawal {request_id}. Amount refunded to user.")
+    await context.bot.send_message(wd["user_id"], f"Your withdrawal of {wd['amount']} was declined and has been refunded to your balance.")
+
+# ---------- admin ----------
+
+async def admin_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [[
+        InlineKeyboardButton("Accounts", callback_data="admin_accounts"),
+        InlineKeyboardButton("Withdrawals", callback_data="admin_withdrawals")
+    ]]
+    await update.message.reply_text(
+        "Admin panel:",
+        reply_markup=InlineKeyboardMarkup(keyboard)
+    )
+
+async def admin_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    items = db.get_pending_submissions()
+    lines = [
+        f"User {s['user_id']} | Task ID: {s['task_id']} | Email: {s['email']} | "
+        f"Username: {s['username']} | ID: {s['id_number']}"
+        for s in items
+    ]
+    text = "Pending accounts:\n\n" + ("\n".join(lines) if lines else "None pending.")
+    await query.edit_message_text(text)
+
+async def admin_withdrawals(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    items = db.get_pending_withdrawals()
+    lines = [
+        f"User {w['user_id']} | Amount: {w['amount']} | Bank: {w['bank_name']} | "
+        f"Acc: {w['acc_number']} | Name: {w['acc_name']}"
+        for w in items
+    ]
+    text = "Pending withdrawals:\n\n" + ("\n".join(lines) if lines else "None pending.")
+    await query.edit_message_text(text)
+
+# ---------- app setup ----------
+
+db.init_db()
+
+app = Application.builder().token(BOT_TOKEN).build()
+app.add_handler(CommandHandler("start", start))
+
+submit_conv = ConversationHandler(
+    entry_points=[CallbackQueryHandler(submit_start, pattern="^submit$")],
+    states={
+        TASK_ID: [MessageHandler(filters.TEXT & ~filters.COMMAND, task_id_received)],
+        EMAIL: [MessageHandler(filters.TEXT & ~filters.COMMAND, email_received)],
+        USERNAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, username_received)],
+        ID_NUMBER: [MessageHandler(filters.TEXT & ~filters.COMMAND, id_number_received)],
+    },
+    fallbacks=[],
+)
+app.add_handler(submit_conv)
+
+app.add_handler(CallbackQueryHandler(sub_accept, pattern="^sub_accept$"))
+app.add_handler(CallbackQueryHandler(sub_decline, pattern="^sub_decline$"))
+app.add_handler(CallbackQueryHandler(admin_confirm, pattern="^admin_confirm_"))
+
+decline_conv = ConversationHandler(
+    entry_points=[CallbackQueryHandler(admin_decline, pattern="^admin_decline_")],
+    states={
+        REASON: [MessageHandler(filters.TEXT & ~filters.COMMAND, decline_reason_received)],
+    },
+    fallbacks=[],
+)
+app.add_handler(decline_conv)
+
+app.add_handler(CallbackQueryHandler(balance, pattern="^balance$"))
+app.add_handler(CallbackQueryHandler(pending, pattern="^pending$"))
+
+withdraw_conv = ConversationHandler(
+    entry_points=[CallbackQueryHandler(withdraw_start, pattern="^withdraw$")],
+    states={
+        ACC_NUMBER: [MessageHandler(filters.TEXT & ~filters.COMMAND, acc_number_received)],
+        BANK_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, bank_name_received)],
+        ACC_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, acc_name_received)],
+        WD_AMOUNT: [MessageHandler(filters.TEXT & ~filters.COMMAND, wd_amount_received)],
+    },
+    fallbacks=[],
+)
+app.add_handler(withdraw_conv)
+
+app.add_handler(CallbackQueryHandler(bank_save, pattern="^bank_save$"))
+app.add_handler(CallbackQueryHandler(bank_cancel, pattern="^bank_cancel$"))
+app.add_handler(CallbackQueryHandler(wd_confirm, pattern="^wd_confirm$"))
+app.add_handler(CallbackQueryHandler(wd_decline, pattern="^wd_decline$"))
+app.add_handler(CallbackQueryHandler(wd_admin_confirm, pattern="^wd_admin_confirm_"))
+app.add_handler(CallbackQueryHandler(wd_admin_decline, pattern="^wd_admin_decline_"))
+
+app.add_handler(CallbackQueryHandler(admin_accounts, pattern="^admin_accounts$"))
+app.add_handler(CallbackQueryHandler(admin_withdrawals, pattern="^admin_withdrawals$"))
+
+print("Bot running...")
+app.run_polling()
