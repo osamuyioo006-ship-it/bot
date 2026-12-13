@@ -9,11 +9,10 @@ from telegram.error import BadRequest
 import db
 
 BOT_TOKEN = "8728533717:AAEBua2R-7XtXe5ae85GrLAcVhAm-xds9c4"  #  # from @BotFather
-ADMIN_ID = 8038576832     # your Telegram user ID
-   # your Telegram user ID
+ADMIN_ID = 8038576832  # your Telegram user ID
 
 (TASK_ID, EMAIL, USERNAME, ID_NUMBER, REASON,
- ACC_NUMBER, BANK_NAME, ACC_NAME, WD_AMOUNT) = range(9)
+ ACC_NUMBER, BANK_NAME, ACC_NAME, WD_AMOUNT, BROADCAST_MSG) = range(10)
 
 # ---------- user /start ----------
 
@@ -370,6 +369,26 @@ async def admin_withdrawals(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = "Pending withdrawals:\n\n" + ("\n".join(lines) if lines else "None pending.")
     await query.edit_message_text(text)
 
+async def broadcast_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return ConversationHandler.END
+    await update.message.reply_text("Please input your broadcast message:")
+    return BROADCAST_MSG
+
+async def broadcast_send(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.message.text
+    user_ids = db.get_all_user_ids()
+    sent = 0
+    failed = 0
+    for uid in user_ids:
+        try:
+            await context.bot.send_message(uid, message)
+            sent += 1
+        except Exception:
+            failed += 1
+    await update.message.reply_text(f"Broadcast sent to {sent} users ({failed} failed).")
+    return ConversationHandler.END
+
 # ---------- app setup ----------
 
 db.init_db()
@@ -426,6 +445,15 @@ app.add_handler(CallbackQueryHandler(wd_admin_decline, pattern="^wd_admin_declin
 
 app.add_handler(CallbackQueryHandler(admin_accounts, pattern="^admin_accounts$"))
 app.add_handler(CallbackQueryHandler(admin_withdrawals, pattern="^admin_withdrawals$"))
+
+broadcast_conv = ConversationHandler(
+    entry_points=[CommandHandler("broadcast", broadcast_start)],
+    states={
+        BROADCAST_MSG: [MessageHandler(filters.TEXT & ~filters.COMMAND, broadcast_send)],
+    },
+    fallbacks=[],
+)
+app.add_handler(broadcast_conv)
 
 print("Bot running...")
 app.run_polling()
