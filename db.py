@@ -1,5 +1,6 @@
 import os
 import json
+import uuid
 import psycopg2
 import psycopg2.extras
 
@@ -16,9 +17,13 @@ def init_db():
             balance NUMERIC DEFAULT 0,
             acc_number TEXT,
             bank_name TEXT,
-            acc_name TEXT
+            acc_name TEXT,
+            referral_code TEXT UNIQUE,
+            referred_by BIGINT
         )
     """)
+    cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_code TEXT")
+    cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS referred_by BIGINT")
     cur.execute("""
         CREATE TABLE IF NOT EXISTS submissions (
             id TEXT PRIMARY KEY,
@@ -51,13 +56,35 @@ def init_db():
     cur.close()
     conn.close()
 
-def ensure_user(user_id):
+def ensure_user(user_id, referred_by=None):
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("INSERT INTO users (user_id) VALUES (%s) ON CONFLICT (user_id) DO NOTHING", (user_id,))
+    ref_code = uuid.uuid4().hex[:10]
+    cur.execute(
+        "INSERT INTO users (user_id, referral_code, referred_by) VALUES (%s, %s, %s) "
+        "ON CONFLICT (user_id) DO NOTHING",
+        (user_id, ref_code, referred_by)
+    )
     conn.commit()
     cur.close()
     conn.close()
+
+def get_referral_code(user_id):
+    row = get_user_row(user_id)
+    return row["referral_code"]
+
+def get_user_id_by_referral_code(code):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT user_id FROM users WHERE referral_code = %s", (code,))
+    row = cur.fetchone()
+    cur.close()
+    conn.close()
+    return row[0] if row else None
+
+def get_referred_by(user_id):
+    row = get_user_row(user_id)
+    return row["referred_by"]
 
 def get_user_row(user_id):
     ensure_user(user_id)
@@ -202,6 +229,15 @@ def get_all_user_ids():
     cur.close()
     conn.close()
     return ids
+
+def get_all_users_with_balance():
+    conn = get_conn()
+    cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    cur.execute("SELECT user_id, balance FROM users ORDER BY user_id")
+    rows = [dict(r) for r in cur.fetchall()]
+    cur.close()
+    conn.close()
+    return rows
 
 def get_setting(key, default=None):
     conn = get_conn()
