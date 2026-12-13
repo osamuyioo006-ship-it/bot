@@ -10,6 +10,7 @@ import db
 
 BOT_TOKEN = "8728533717:AAEBua2R-7XtXe5ae85GrLAcVhAm-xds9c4"  #  # from @BotFather
 ADMIN_ID = 8038576832  # your Telegram user ID
+    # your Telegram user ID
 
 (TASK_ID, EMAIL, USERNAME, ID_NUMBER, REASON,
  ACC_NUMBER, BANK_NAME, ACC_NAME, WD_AMOUNT, BROADCAST_MSG) = range(10)
@@ -336,10 +337,11 @@ async def wd_admin_decline(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------- admin ----------
 
 async def admin_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    keyboard = [[
-        InlineKeyboardButton("Accounts", callback_data="admin_accounts"),
-        InlineKeyboardButton("Withdrawals", callback_data="admin_withdrawals")
-    ]]
+    keyboard = [
+        [InlineKeyboardButton("Accounts", callback_data="admin_accounts"),
+         InlineKeyboardButton("Withdrawals", callback_data="admin_withdrawals")],
+        [InlineKeyboardButton("Broadcast", callback_data="admin_broadcast")]
+    ]
     await update.message.reply_text(
         "Admin panel:",
         reply_markup=InlineKeyboardMarkup(keyboard)
@@ -373,6 +375,14 @@ async def broadcast_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return ConversationHandler.END
     await update.message.reply_text("Please input your broadcast message:")
+    return BROADCAST_MSG
+
+async def broadcast_start_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    if query.from_user.id != ADMIN_ID:
+        return ConversationHandler.END
+    await query.edit_message_text("Please input your broadcast message:")
     return BROADCAST_MSG
 
 async def broadcast_send(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -447,7 +457,10 @@ app.add_handler(CallbackQueryHandler(admin_accounts, pattern="^admin_accounts$")
 app.add_handler(CallbackQueryHandler(admin_withdrawals, pattern="^admin_withdrawals$"))
 
 broadcast_conv = ConversationHandler(
-    entry_points=[CommandHandler("broadcast", broadcast_start)],
+    entry_points=[
+        CommandHandler("broadcast", broadcast_start),
+        CallbackQueryHandler(broadcast_start_button, pattern="^admin_broadcast$"),
+    ],
     states={
         BROADCAST_MSG: [MessageHandler(filters.TEXT & ~filters.COMMAND, broadcast_send)],
     },
