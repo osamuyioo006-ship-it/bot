@@ -19,11 +19,13 @@ def init_db():
             bank_name TEXT,
             acc_name TEXT,
             referral_code TEXT UNIQUE,
-            referred_by BIGINT
+            referred_by BIGINT,
+            username TEXT
         )
     """)
     cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_code TEXT")
     cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS referred_by BIGINT")
+    cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT")
     cur.execute("""
         CREATE TABLE IF NOT EXISTS submissions (
             id TEXT PRIMARY KEY,
@@ -56,15 +58,17 @@ def init_db():
     cur.close()
     conn.close()
 
-def ensure_user(user_id, referred_by=None):
+def ensure_user(user_id, referred_by=None, username=None):
     conn = get_conn()
     cur = conn.cursor()
     ref_code = uuid.uuid4().hex[:10]
     cur.execute(
-        "INSERT INTO users (user_id, referral_code, referred_by) VALUES (%s, %s, %s) "
+        "INSERT INTO users (user_id, referral_code, referred_by, username) VALUES (%s, %s, %s, %s) "
         "ON CONFLICT (user_id) DO NOTHING",
-        (user_id, ref_code, referred_by)
+        (user_id, ref_code, referred_by, username)
     )
+    if username is not None:
+        cur.execute("UPDATE users SET username = %s WHERE user_id = %s", (username, user_id))
     conn.commit()
     cur.close()
     conn.close()
@@ -233,7 +237,7 @@ def get_all_user_ids():
 def get_all_users_with_balance():
     conn = get_conn()
     cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-    cur.execute("SELECT user_id, balance FROM users ORDER BY user_id")
+    cur.execute("SELECT user_id, username, balance FROM users ORDER BY user_id")
     rows = [dict(r) for r in cur.fetchall()]
     cur.close()
     conn.close()
