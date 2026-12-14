@@ -1,4 +1,6 @@
 import uuid
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
@@ -12,9 +14,27 @@ BOT_TOKEN = "8728533717:AAEBua2R-7XtXe5ae85GrLAcVhAm-xds9c4"  #  # from @BotFath
 ADMIN_ID = 8038576832  # your Telegram user ID
 
 (TASK_ID, EMAIL, USERNAME, ID_NUMBER, REASON,
- ACC_NUMBER, BANK_NAME, ACC_NAME, WD_AMOUNT, BROADCAST_MSG, SUGGESTION_MSG) = range(11)
+ ACC_NUMBER, BANK_NAME, ACC_NAME, WD_AMOUNT, BROADCAST_MSG, SUGGESTION_MSG,
+ ADD_USER_ID, ADD_AMOUNT, SUB_USER_ID, SUB_AMOUNT, ECONOMY_RATE) = range(16)
 
 REFERRAL_PERCENT = 0.30
+TZ = ZoneInfo("Africa/Lagos")
+
+def is_withdrawal_open():
+    now = datetime.now(TZ)
+    # scheduled window: Saturday (5) or Sunday (6), 9pm-10pm
+    if now.weekday() in (5, 6) and 21 <= now.hour < 22:
+        return True
+    # temporary admin override
+    override = db.get_setting("withdrawal_override_until")
+    if override:
+        try:
+            override_time = datetime.fromisoformat(override)
+            if now < override_time:
+                return True
+        except ValueError:
+            pass
+    return False
 
 # ---------- user /start ----------
 
@@ -34,14 +54,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if referrer_id and referrer_id != user_id:
             referred_by = referrer_id
 
-    db.ensure_user(user_id, referred_by=referred_by)
+    db.ensure_user(user_id, referred_by=referred_by, username=update.effective_user.username)
 
     keyboard = [
         [InlineKeyboardButton("Submit", callback_data="submit"),
          InlineKeyboardButton("Balance", callback_data="balance")],
         [InlineKeyboardButton("Pending", callback_data="pending"),
          InlineKeyboardButton("Withdraw", callback_data="withdraw")],
-        [InlineKeyboardButton("Suggestion", callback_data="suggestion")]
+        [InlineKeyboardButton("Suggestion", callback_data="suggestion"),
+         InlineKeyboardButton("Referral", callback_data="referral_btn")]
     ]
     msg = await update.message.reply_text(
         "Welcome! What would you like to do?",
@@ -215,6 +236,13 @@ async def pending(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def withdraw_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
+
+    if not is_withdrawal_open():
+        await query.edit_message_text(
+            "Withdrawals are only open 9pm-10pm on Saturdays and Sundays. Please check back then."
+        )
+        return ConversationHandler.END
+
     row = db.get_user_row(query.from_user.id)
 
     if row["acc_number"] is None:
@@ -309,6 +337,11 @@ async def wd_amount_received(update: Update, context: ContextTypes.DEFAULT_TYPE)
 async def wd_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
+
+    if not is_withdrawal_open():
+        await query.edit_message_text("Withdrawals just closed. Please try again during the open window.")
+        return
+
     user = query.from_user
     amount_text = context.user_data.get("wd_amount", "0")
     amount = float(amount_text)
@@ -378,12 +411,93 @@ async def admin_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [
         [InlineKeyboardButton("Accounts", callback_data="admin_accounts"),
          InlineKeyboardButton("Withdrawals", callback_data="admin_withdrawals")],
-        [InlineKeyboardButton("Broadcast", callback_data="admin_broadcast")]
+        [InlineKeyboardButton("Broadcast", callback_data="admin_broadcast"),
+         InlineKeyboardButton("User Balances", callback_data="admin_userbalance")],
+        [InlineKeyboardButton("Add Balance", callback_data="admin_add_balance"),
+         InlineKeyboardButton("Subtract Balance", callback_data="admin_subtract_balance")],
+        [InlineKeyboardButton("Open Withdrawal (1hr)", callback_data="admin_open_withdrawal"),
+         InlineKeyboardButton("Set Economy Rate", callback_data="admin_economy")]
     ]
     await update.message.reply_text(
         "Admin panel:",
         reply_markup=InlineKeyboardMarkup(keyboard)
     )
+
+async def userbalance_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    users = db.get_all_users_with_balance()
+    if not users:
+        await query.edit_message_text("No users yet.")
+        return
+    lines = [
+        f"{u['user_id']} (@{u['username']}): {u['balance']}" if u['username']
+        else f"{u['user_id']} (no username): {u['balance']}"
+        for u in users
+    ]
+    await query.edit_message_text("All user balances:\n\n" + "\n".join(lines))
+
+async def add_balance_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    await query.edit_message_text("Enter the user ID to credit:")
+    return ADD_USER_ID
+
+async def add_balance_user_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        context.user_data["target_id"] = int(update.message.text.strip())
+    except ValueError:
+        await update.message.reply_text("Please enter a valid numeric user ID:")
+        return ADD_USER_ID
+    await update.message.reply_text("Enter the amount to add:")
+    return ADD_AMOUNT
+
+async def add_balance_amount(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        amount = float(update.message.text.strip())
+    except ValueError:
+        await update.message.reply_text("Please enter a valid number:")
+        return ADD_AMOUNT
+    target_id = context.user_data["target_id"]
+    db.ensure_user(target_id)
+    db.adjust_balance(target_id, amount)
+    await update.message.reply_text(f"Added {amount} to user {target_id}.")
+    try:
+        await context.bot.send_message(target_id, f"Your balance was credited {amount} by the admin.")
+    except Exception:
+        pass
+    return ConversationHandler.END
+
+async def subtract_balance_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    await query.edit_message_text("Enter the user ID to debit:")
+    return SUB_USER_ID
+
+async def subtract_balance_user_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        context.user_data["target_id"] = int(update.message.text.strip())
+    except ValueError:
+        await update.message.reply_text("Please enter a valid numeric user ID:")
+        return SUB_USER_ID
+    await update.message.reply_text("Enter the amount to subtract:")
+    return SUB_AMOUNT
+
+async def subtract_balance_amount(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        amount = float(update.message.text.strip())
+    except ValueError:
+        await update.message.reply_text("Please enter a valid number:")
+        return SUB_AMOUNT
+    target_id = context.user_data["target_id"]
+    db.ensure_user(target_id)
+    db.adjust_balance(target_id, -amount)
+    await update.message.reply_text(f"Subtracted {amount} from user {target_id}.")
+    try:
+        await context.bot.send_message(target_id, f"Your balance was debited {amount} by the admin.")
+    except Exception:
+        pass
+    return ConversationHandler.END
 
 async def admin_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -408,6 +522,19 @@ async def admin_withdrawals(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ]
     text = "Pending withdrawals:\n\n" + ("\n".join(lines) if lines else "None pending.")
     await query.edit_message_text(text)
+
+async def referral_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    db.ensure_user(user_id, username=query.from_user.username)
+    code = db.get_referral_code(user_id)
+    bot_username = (await context.bot.get_me()).username
+    link = f"https://t.me/{bot_username}?start={code}"
+    await query.edit_message_text(
+        f"Your referral link:\n{link}\n\n"
+        f"You earn {int(REFERRAL_PERCENT*100)}% of everything your invitees earn, for as long as they're active."
+    )
 
 async def suggestion_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -460,7 +587,11 @@ async def userbalance(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not users:
         await update.message.reply_text("No users yet.")
         return
-    lines = [f"User {u['user_id']}: {u['balance']}" for u in users]
+    lines = [
+        f"{u['user_id']} (@{u['username']}): {u['balance']}" if u['username']
+        else f"{u['user_id']} (no username): {u['balance']}"
+        for u in users
+    ]
     await update.message.reply_text("All user balances:\n\n" + "\n".join(lines))
 
 async def add_balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -503,6 +634,72 @@ async def subtract_balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         pass
 
+async def open_withdrawal_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    now = datetime.now(TZ)
+    override_until = now + timedelta(hours=1)
+    db.set_setting("withdrawal_override_until", override_until.isoformat())
+
+    await query.edit_message_text("Withdrawal window opened for the next 1 hour.")
+
+    user_ids = db.get_all_user_ids()
+    for uid in user_ids:
+        try:
+            await context.bot.send_message(uid, "Withdrawal is currently open for the next one hour.")
+        except Exception:
+            pass
+
+async def economy_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    current = db.get_setting("economy_rate", "200")
+    await query.edit_message_text(f"Current payout rate: {current}.\nEnter new rate:")
+    return ECONOMY_RATE
+
+async def economy_rate_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        rate = int(update.message.text.strip())
+    except ValueError:
+        await update.message.reply_text("Amount must be a whole number. Enter new rate:")
+        return ECONOMY_RATE
+    db.set_setting("economy_rate", str(rate))
+    await update.message.reply_text(f"Payout rate set to {rate}.")
+    return ConversationHandler.END
+
+async def open_withdrawal(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    now = datetime.now(TZ)
+    override_until = now + timedelta(hours=1)
+    db.set_setting("withdrawal_override_until", override_until.isoformat())
+
+    await update.message.reply_text("Withdrawal window opened for the next 1 hour.")
+
+    user_ids = db.get_all_user_ids()
+    sent = 0
+    for uid in user_ids:
+        try:
+            await context.bot.send_message(uid, "Withdrawal is currently open for the next one hour.")
+            sent += 1
+        except Exception:
+            pass
+
+async def economy(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    if len(context.args) != 1:
+        current = db.get_setting("economy_rate", "200")
+        await update.message.reply_text(f"Current payout rate: {current}.\nUsage: /economy <amount>")
+        return
+    try:
+        rate = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("Amount must be a whole number.")
+        return
+    db.set_setting("economy_rate", str(rate))
+    await update.message.reply_text(f"Payout rate set to {rate}. Submissions confirmed from now on will pay {rate}.")
+
 # ---------- app setup ----------
 
 db.init_db()
@@ -513,6 +710,8 @@ app.add_handler(CommandHandler("referral", referral))
 app.add_handler(CommandHandler("userbalance", userbalance))
 app.add_handler(CommandHandler("add", add_balance))
 app.add_handler(CommandHandler("subtract", subtract_balance))
+app.add_handler(CommandHandler("open_withdrawal", open_withdrawal))
+app.add_handler(CommandHandler("economy", economy))
 
 submit_conv = ConversationHandler(
     entry_points=[CallbackQueryHandler(submit_start, pattern="^submit$")],
@@ -563,6 +762,38 @@ app.add_handler(CallbackQueryHandler(wd_admin_decline, pattern="^wd_admin_declin
 
 app.add_handler(CallbackQueryHandler(admin_accounts, pattern="^admin_accounts$"))
 app.add_handler(CallbackQueryHandler(admin_withdrawals, pattern="^admin_withdrawals$"))
+app.add_handler(CallbackQueryHandler(userbalance_button, pattern="^admin_userbalance$"))
+app.add_handler(CallbackQueryHandler(referral_button, pattern="^referral_btn$"))
+app.add_handler(CallbackQueryHandler(open_withdrawal_button, pattern="^admin_open_withdrawal$"))
+
+economy_conv = ConversationHandler(
+    entry_points=[CallbackQueryHandler(economy_start, pattern="^admin_economy$")],
+    states={
+        ECONOMY_RATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, economy_rate_received)],
+    },
+    fallbacks=[],
+)
+app.add_handler(economy_conv)
+
+add_balance_conv = ConversationHandler(
+    entry_points=[CallbackQueryHandler(add_balance_start, pattern="^admin_add_balance$")],
+    states={
+        ADD_USER_ID: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_balance_user_id)],
+        ADD_AMOUNT: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_balance_amount)],
+    },
+    fallbacks=[],
+)
+app.add_handler(add_balance_conv)
+
+subtract_balance_conv = ConversationHandler(
+    entry_points=[CallbackQueryHandler(subtract_balance_start, pattern="^admin_subtract_balance$")],
+    states={
+        SUB_USER_ID: [MessageHandler(filters.TEXT & ~filters.COMMAND, subtract_balance_user_id)],
+        SUB_AMOUNT: [MessageHandler(filters.TEXT & ~filters.COMMAND, subtract_balance_amount)],
+    },
+    fallbacks=[],
+)
+app.add_handler(subtract_balance_conv)
 
 broadcast_conv = ConversationHandler(
     entry_points=[
